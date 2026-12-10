@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+<title id="title">Crypt Vault icon</title><desc id="desc">Round vault door with a locking wheel. Charcoal, burnt orange and ivory palette.</desc>
+<path fill="#252420" d="M116 24H350Q366 24 378 36L476 134Q488 146 488 162V396Q488 488 396 488H116Q24 488 24 396V116Q24 24 116 24Z"/>
+<g fill="#EB733D"><rect x="70" y="170" width="40" height="56" rx="10"/><rect x="70" y="306" width="40" height="56" rx="10"/></g>
+<circle cx="262" cy="266" r="176" fill="#EB733D"/>
+<circle cx="262" cy="266" r="140" fill="#252420"/>
+<g fill="#252420"><circle cx="262" cy="108" r="9"/><circle cx="262" cy="424" r="9"/><circle cx="104" cy="266" r="9"/><circle cx="420" cy="266" r="9"/><circle cx="150" cy="154" r="9"/><circle cx="374" cy="154" r="9"/><circle cx="150" cy="378" r="9"/><circle cx="374" cy="378" r="9"/></g>
+<circle cx="262" cy="266" r="104" fill="none" stroke="#777164" stroke-width="10"/>
+<g stroke="#FFF1D6" stroke-width="22" stroke-linecap="round"><path d="M262 172V360M168 266H356M196 200L328 332M328 200L196 332"/></g>
+<circle cx="262" cy="266" r="40" fill="#FFF1D6"/>
+<circle cx="262" cy="266" r="16" fill="#EB733D"/>
+</svg>
