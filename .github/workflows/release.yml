@@ -1,0 +1,199 @@
+# Builds Crypt Vault for Linux, Windows and macOS and publishes a GitHub
+# release whenever a version tag is pushed:
+#
+#   git tag v1.0.0 && git push origin v1.0.0
+#
+# A tag with a hyphen (v1.0.0-rc1) is published as a pre-release.
+# It can also be started by hand (Actions → Release → Run workflow) to check
+# that everything still builds; a manual run uploads the files as workflow
+# artifacts but does not create a release.
+#
+# Each archive holds the command-line tool (crypt-vault), the GUI where one is
+# built for that platform, README.md, FORMAT.md and LICENSE:
+#   linux-amd64, windows-amd64, macos-arm64, macos-amd64   command line + GUI
+#   linux-arm64, windows-arm64                              command line only
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+# One release run per tag; a second push of the same tag waits for the first.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.sha) }}
+
+jobs:
+  linux-windows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev \
+            gcc-mingw-w64-x86-64
+
+      # A release is only published if the tests pass.
+      - name: Test
+        run: make test TESTFLAGS=-short
+
+      - name: Build
+        run: make build windows cli VERSION="$VERSION"
+
+      - name: Package
+        run: |
+          set -eu
+          # stage <platform> <file in dist>=<name in archive>...
+          stage() {
+            dir="pkg/$1"; shift
+            mkdir -p "$dir"
+            cp README.md FORMAT.md LICENSE "$dir/"
+            for f in "$@"; do cp "dist/${f%%=*}" "$dir/${f#*=}"; done
+          }
+          stage linux-amd64   crypt-vault-linux-amd64=crypt-vault crypt-vault-gui-linux-amd64=crypt-vault-gui
+          stage linux-arm64   crypt-vault-linux-arm64=crypt-vault
+          stage windows-amd64 crypt-vault-windows-amd64.exe=crypt-vault.exe crypt-vault-gui-windows-amd64.exe=crypt-vault-gui.exe
+          stage windows-arm64 crypt-vault-windows-arm64.exe=crypt-vault.exe
+          mkdir -p out
+          for p in linux-amd64 linux-arm64; do
+            (cd "pkg/$p" && tar czf "../../out/crypt-vault-$VERSION-$p.tar.gz" *)
+          done
+          for p in windows-amd64 windows-arm64; do
+            (cd "pkg/$p" && zip -q "../../out/crypt-vault-$VERSION-$p.zip" *)
+          done
+          ls -l out
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-windows
+          path: out/*
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, amd64]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        run: |
+          make macos-app GOARCH=${{ matrix.arch }} VERSION="$VERSION"
+          make cli CLI_PLATFORMS=darwin/${{ matrix.arch }} VERSION="$VERSION"
+
+      - name: Package
+        run: |
+          set -eu
+          mkdir -p pkg out
+          # Ad-hoc signatures: not a developer identity, but Apple Silicon
+          # refuses to start code that has no signature at all.
+          ditto "dist/Crypt Vault.app" "pkg/Crypt Vault.app"
+          codesign --force --deep --sign - "pkg/Crypt Vault.app"
+          cp "dist/crypt-vault-darwin-${{ matrix.arch }}" pkg/crypt-vault
+          codesign --force --sign - pkg/crypt-vault
+          cp README.md FORMAT.md LICENSE pkg/
+          # ditto keeps the bundle structure and permissions intact.
+          ditto -c -k pkg "out/crypt-vault-$VERSION-macos-${{ matrix.arch }}.zip"
+          ls -l out
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-${{ matrix.arch }}
+          path: out/*.zip
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [linux-windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write      # create the release
+      id-token: write      # build provenance
+      attestations: write  # build provenance
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      # Release notes come from the tag's own message:
+      #   git tag -a v1.2.0        (opens an editor; first line = title, rest = notes)
+      # A tag without a message just gets the automatic change list.
+      - name: Notes from the tag message
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          # The checkout does not keep the tag's message; fetch the tag itself.
+          git fetch --force --no-tags origin "refs/tags/$TAG:refs/tags/$TAG"
+          : > tag-notes.md
+          if [ "$(git cat-file -t "refs/tags/$TAG")" = "tag" ]; then
+            git for-each-ref "refs/tags/$TAG" --format='%(contents:subject)' > tag-subject.txt
+            git for-each-ref "refs/tags/$TAG" --format='%(contents:body)' > tag-notes.md
+          fi
+          echo "--- tag title:"; cat tag-subject.txt 2>/dev/null || true
+          echo "--- tag notes:"; cat tag-notes.md
+
+      # SHA256SUMS.txt lets anyone check a download:  sha256sum -c SHA256SUMS.txt
+      - name: Checksums
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      # Signed statement that these exact files were built by this workflow
+      # from this commit (verify with: gh attestation verify <file> --repo <owner>/<repo>).
+      # Not available on private repositories of free accounts, so it must not block the release.
+      - name: Build provenance
+        uses: actions/attest-build-provenance@v4
+        continue-on-error: true
+        with:
+          subject-path: artifacts/*
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          flags=""
+          case "$TAG" in *-*) flags="--prerelease" ;; esac
+          title="Crypt Vault $TAG"
+          # A one-line tag message that is more than just the version becomes part of the title.
+          if [ -s tag-subject.txt ]; then
+            subject="$(cat tag-subject.txt)"
+            case "$subject" in "$TAG"|"${TAG#v}"|"") ;; *) title="Crypt Vault $TAG — $subject" ;; esac
+          fi
+          {
+            if [ -s tag-notes.md ] && grep -q '[^[:space:]]' tag-notes.md; then
+              cat tag-notes.md
+              echo
+            fi
+            echo "## Checksums (SHA-256)"
+            echo '```'
+            cat artifacts/SHA256SUMS.txt
+            echo '```'
+            echo
+            echo "The macOS app and command-line tool are not signed with an Apple developer identity: on first start, right-click the app and choose Open; for the command-line tool run \`xattr -d com.apple.quarantine crypt-vault\` once. The Windows .exe files are unsigned, so SmartScreen may warn."
+          } > notes.md
+          gh release create "$TAG" artifacts/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$title" \
+            --notes-file notes.md --generate-notes $flags
