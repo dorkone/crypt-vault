@@ -16,7 +16,6 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/layout"
-	"fyne.io/fyne/v2/storage"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -395,24 +394,10 @@ func (u *ui) updateStatus() {
 // ---- opening ----
 
 func (u *ui) pickOpen() {
-	d := dialog.NewFileOpen(func(r fyne.URIReadCloser, err error) {
-		if err != nil || r == nil {
-			return
-		}
-		p := r.URI().Path()
-		_ = r.Close() // only the path is used
+	u.pickFile("Open a vault", "Open", &fileType{"Crypt Vault files", ".cvault"}, func(p string) {
 		u.lastDir = filepath.Dir(p)
 		u.openPath(p)
-	}, u.win)
-	d.SetFilter(storage.NewExtensionFileFilter([]string{".cvault"}))
-	u.setLocation(d)
-	d.Show()
-}
-
-func (u *ui) setLocation(d *dialog.FileDialog) {
-	if l, err := storage.ListerForURI(storage.NewFileURI(u.lastDir)); err == nil {
-		d.SetLocation(l)
-	}
+	})
 }
 
 func (u *ui) openPath(p string) {
@@ -482,31 +467,25 @@ func (u *ui) onDrop(_ fyne.Position, uris []fyne.URI) {
 // ---- adding / removing ----
 
 func (u *ui) pickAddFile() {
-	d := dialog.NewFileOpen(func(r fyne.URIReadCloser, err error) {
-		if err != nil || r == nil {
+	v := u.v
+	u.pickFiles("Add files to the vault", "Add", true, nil, func(paths []string) {
+		if !u.stillOpen(v) {
 			return
 		}
-		p := r.URI().Path()
-		_ = r.Close() // only the path is used
-		u.lastDir = filepath.Dir(p)
-		u.add([]string{p}, false)
-	}, u.win)
-	d.SetConfirmText("Add")
-	u.setLocation(d)
-	d.Show()
+		u.lastDir = filepath.Dir(paths[0])
+		u.add(paths, false)
+	})
 }
 
 func (u *ui) pickAddFolder() {
-	d := dialog.NewFolderOpen(func(l fyne.ListableURI, err error) {
-		if err != nil || l == nil {
+	v := u.v
+	u.pickFolder("Add a folder to the vault", "Add folder", "", func(p string) {
+		if !u.stillOpen(v) {
 			return
 		}
-		u.lastDir = filepath.Dir(l.Path())
-		u.add([]string{l.Path()}, false)
-	}, u.win)
-	d.SetConfirmText("Add folder")
-	u.setLocation(d)
-	d.Show()
+		u.lastDir = filepath.Dir(p)
+		u.add([]string{p}, false)
+	})
 }
 
 func (u *ui) add(paths []string, overwrite bool) {
@@ -582,16 +561,14 @@ func (u *ui) removeSelected() {
 // ---- decrypting ----
 
 func (u *ui) pickDecryptTarget() {
-	d := dialog.NewFolderOpen(func(l fyne.ListableURI, err error) {
-		if err != nil || l == nil {
+	v := u.v
+	u.pickFolder("Choose where to decrypt", "Decrypt here", "", func(p string) {
+		if !u.stillOpen(v) {
 			return
 		}
-		u.lastDir = l.Path()
-		u.decrypt(l.Path())
-	}, u.win)
-	d.SetConfirmText("Decrypt here")
-	u.setLocation(d)
-	d.Show()
+		u.lastDir = p
+		u.decrypt(p)
+	})
 }
 
 // commonParent returns the deepest vault folder containing all paths' parents.

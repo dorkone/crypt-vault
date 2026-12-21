@@ -158,6 +158,10 @@ open *Crypt Vault.app*).
 * The **Keys** menu generates your key pair (with or without a passphrase, and
   the same Argon2id settings as vaults), changes your key's passphrase, shows
   your public key, and generates keyfiles.
+* File and folder pickers use the system's own dialog; **Add files** can take
+  several files at once there. On Linux that needs `zenity` or `kdialog` (or
+  the compatible `qarma` or `matedialog`); without one, a built-in picker is
+  shown instead.
 
 ## Choosing Argon2id settings
 

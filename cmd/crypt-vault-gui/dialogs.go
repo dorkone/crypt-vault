@@ -12,7 +12,6 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/storage"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -159,37 +158,24 @@ func passStrength(pw string) string {
 	return "Good length."
 }
 
-func (u *ui) browseFile(target *widget.Entry, confirm string) func() {
+// browseFile returns a Browse button action that puts the chosen file's path
+// into target.
+func (u *ui) browseFile(target *widget.Entry, title string) func() {
 	return func() {
-		d := dialog.NewFileOpen(func(r fyne.URIReadCloser, err error) {
-			if err != nil || r == nil {
-				return
-			}
-			target.SetText(r.URI().Path())
-			u.lastDir = filepath.Dir(r.URI().Path())
-			_ = r.Close() // only the path is used
-		}, u.win)
-		if confirm != "" {
-			d.SetConfirmText(confirm)
-		}
-		u.setLocation(d)
-		d.Show()
+		u.pickFile(title, "Use", nil, func(p string) {
+			target.SetText(p)
+			u.lastDir = filepath.Dir(p)
+		})
 	}
 }
 
-func (u *ui) browseFolder(target *widget.Entry) func() {
+// browseFolder is browseFile for folders; it starts in target's folder.
+func (u *ui) browseFolder(target *widget.Entry, title string) func() {
 	return func() {
-		d := dialog.NewFolderOpen(func(l fyne.ListableURI, err error) {
-			if err != nil || l == nil {
-				return
-			}
-			target.SetText(l.Path())
-			u.lastDir = l.Path()
-		}, u.win)
-		if l, err := storage.ListerForURI(storage.NewFileURI(target.Text)); err == nil {
-			d.SetLocation(l)
-		}
-		d.Show()
+		u.pickFolder(title, "Use", target.Text, func(p string) {
+			target.SetText(p)
+			u.lastDir = p
+		})
 	}
 }
 
@@ -212,21 +198,14 @@ func (u *ui) newRecipientsEditor() *recipientsEditor {
 	r.info.Wrapping = fyne.TextWrapWord
 	r.entry.OnChanged = func(string) { r.describe() }
 	load := widget.NewButtonWithIcon("Load .pub file…", theme.FolderOpenIcon(), func() {
-		d := dialog.NewFileOpen(func(rc fyne.URIReadCloser, err error) {
-			if err != nil || rc == nil {
-				return
-			}
-			p := rc.URI().Path()
-			_ = rc.Close() // only the path is used
+		u.pickFile("Load public keys", "Load", nil, func(p string) {
 			keys, err := recipientsFromFile(p)
 			if err != nil {
 				dialog.ShowError(err, u.win)
 				return
 			}
 			r.add(keys, filepath.Base(p))
-		}, u.win)
-		u.setLocation(d)
-		d.Show()
+		})
 	})
 	buttons := []fyne.CanvasObject{load}
 	if data, err := os.ReadFile(vault.DefaultIdentityPath()); err == nil {
@@ -382,7 +361,7 @@ func (u *ui) newLockChooser(initial vault.KDFParams, newKeyfilePath func() strin
 			"\n\nMake a backup copy somewhere safe (USB stick, password manager, or print it),\n"+
 			"and don't keep it next to the vault. Without the keyfile the vault cannot be opened.", u.win)
 	})
-	keyBox := withButton(c.keyfile, widget.NewButton("Browse…", u.browseFile(c.keyfile, "Use")), genKey)
+	keyBox := withButton(c.keyfile, widget.NewButton("Browse…", u.browseFile(c.keyfile, "Choose the keyfile")), genKey)
 
 	c.recips = u.newRecipientsEditor()
 
@@ -481,7 +460,7 @@ func (u *ui) showNewVault(files []string) {
 	}
 	content := container.NewVBox(
 		widget.NewForm(
-			widget.NewFormItem("Save in", withButton(folder, widget.NewButton("Browse…", u.browseFolder(folder)))),
+			widget.NewFormItem("Save in", withButton(folder, widget.NewButton("Browse…", u.browseFolder(folder, "Choose where to save the vault")))),
 			widget.NewFormItem("Name", withButton(name, widget.NewLabel(".cvault"))),
 		),
 		fileNote,
@@ -572,9 +551,9 @@ func (u *ui) showUnlock(path string, info *vault.Info) {
 	case vault.LockPassphrase:
 		form.Append("Passphrase", pass)
 	case vault.LockKeyfile:
-		form.Append("Keyfile", withButton(keyfile, widget.NewButton("Browse…", u.browseFile(keyfile, "Use"))))
+		form.Append("Keyfile", withButton(keyfile, widget.NewButton("Browse…", u.browseFile(keyfile, "Choose the keyfile"))))
 	case vault.LockPublicKey:
-		form.Append("Private key", withButton(ident, widget.NewButton("Browse…", u.browseFile(ident, "Use"))))
+		form.Append("Private key", withButton(ident, widget.NewButton("Browse…", u.browseFile(ident, "Choose your private key"))))
 		form.Append("Key passphrase", idPass)
 		ident.OnChanged = func(string) {
 			if keyIsProtected(ident.Text) {
@@ -905,7 +884,7 @@ func (u *ui) showKeyPassphrase() {
 		"Copies of the old key file keep the old passphrase (or none).")
 	intro.Wrapping = fyne.TextWrapWord
 	content := container.NewVBox(intro, widget.NewForm(
-		widget.NewFormItem("Private key", withButton(ident, widget.NewButton("Browse…", u.browseFile(ident, "Use")))),
+		widget.NewFormItem("Private key", withButton(ident, widget.NewButton("Browse…", u.browseFile(ident, "Choose your private key")))),
 		widget.NewFormItem("", status),
 		widget.NewFormItem("Current passphrase", current),
 	), widget.NewSeparator(), widget.NewLabelWithStyle("New protection", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), kp.obj)
@@ -1005,11 +984,8 @@ func (u *ui) showPublicKey(r *vault.Recipient, note string) {
 }
 
 func (u *ui) generateKeyfile() {
-	d := dialog.NewFolderOpen(func(l fyne.ListableURI, err error) {
-		if err != nil || l == nil {
-			return
-		}
-		p := uniquePath(filepath.Join(l.Path(), "crypt-vault.key"))
+	u.pickFolder("Choose where to save the keyfile", "Save here", "", func(dir string) {
+		p := uniquePath(filepath.Join(dir, "crypt-vault.key"))
 		if err := vault.WriteNewKeyfile(p); err != nil {
 			dialog.ShowError(err, u.win)
 			return
@@ -1018,8 +994,5 @@ func (u *ui) generateKeyfile() {
 			"\n\nIt holds 256 random bits in printable form, so a backup can be printed and\n"+
 			"typed back in later (case, spaces and dashes don't matter).\n"+
 			"Use it when creating a vault (Lock: Keyfile) or under Vault → Change lock.", u.win)
-	}, u.win)
-	d.SetConfirmText("Save here")
-	u.setLocation(d)
-	d.Show()
+	})
 }

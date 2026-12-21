@@ -1,17 +1,24 @@
 package main
 
 import (
+	"errors"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
+	"github.com/ncruces/zenity"
 
 	"github.com/dorkone/crypt-vault/vault"
 )
+
+func init() { nativeDialogs = false } // tests never open system dialogs
 
 // TestScreens builds the UI on Fyne's software test driver and exercises the
 // main flows. Set CRYPT_VAULT_SHOTS=<dir> to also save screenshots.
@@ -250,4 +257,94 @@ func TestKeyProtection(t *testing.T) {
 	w2.Show()
 	fyne.DoAndWait(u.showKeyPassphrase)
 	shot("7-key-passphrase")
+}
+
+// TestPickers checks that every picker falls back to Fyne's own dialog at
+// half the window's size, centred, and how a system dialog's result is
+// handled.
+func TestPickers(t *testing.T) {
+	a := test.NewTempApp(t)
+	u := &ui{app: a, win: a.NewWindow("crypt-vault"), selected: map[string]bool{}, rows: map[fyne.CanvasObject]*row{}}
+	u.lastDir = t.TempDir()
+	u.win.Resize(fyne.NewSize(2000, 1400))
+	u.win.Show()
+
+	entry := widget.NewEntry()
+	for _, p := range []struct {
+		name string
+		open func()
+	}{
+		{"open", u.pickOpen},
+		{"add files", u.pickAddFile},
+		{"add folder", u.pickAddFolder},
+		{"decrypt to", u.pickDecryptTarget},
+		{"new keyfile", u.generateKeyfile},
+		{"browse file", u.browseFile(entry, "Choose")},
+		{"browse folder", u.browseFolder(entry, "Choose")},
+	} {
+		fyne.DoAndWait(func() {
+			p.open()
+			top, ok := u.win.Canvas().Overlays().Top().(fyne.Widget)
+			if !ok {
+				t.Errorf("%s: no built-in picker shown", p.name)
+				return
+			}
+			// The overlay covers the window; the dialog is its last object.
+			objs := test.WidgetRenderer(top).Objects()
+			d := objs[len(objs)-1]
+			if s := d.Size(); math.Abs(float64(s.Width-1000)) > 2 || math.Abs(float64(s.Height-700)) > 2 {
+				t.Errorf("%s: built-in picker is %v, want half the 2000x1400 window", p.name, s)
+			}
+			if pos, s := d.Position(), d.Size(); math.Abs(float64(pos.X+s.Width/2-1000)) > 2 || math.Abs(float64(pos.Y+s.Height/2-700)) > 2 {
+				t.Errorf("%s: built-in picker at %v, size %v, isn't centred", p.name, pos, s)
+			}
+			u.win.Canvas().Overlays().Remove(top)
+		})
+	}
+
+	// While a system dialog is open the window is covered; the pick arrives
+	// once it closes.
+	picked := make(chan []string, 1)
+	release := make(chan struct{})
+	fyne.DoAndWait(func() {
+		u.runNative(func() ([]string, error) {
+			<-release
+			return []string{"/a", "/b"}, nil
+		}, func(p []string) { picked <- p }, func() { t.Error("fell back after a pick") })
+		if n := len(u.win.Canvas().Overlays().List()); n != 1 {
+			t.Errorf("%d overlays while the system dialog is open, want the notice", n)
+		}
+	})
+	close(release)
+	select {
+	case p := <-picked:
+		if !slices.Equal(p, []string{"/a", "/b"}) {
+			t.Errorf("picked %q", p)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("pick never arrived")
+	}
+	fyne.DoAndWait(func() {
+		if n := len(u.win.Canvas().Overlays().List()); n != 0 {
+			t.Errorf("%d overlays left after the system dialog closed", n)
+		}
+	})
+
+	for _, c := range []struct {
+		name  string
+		paths []string
+		err   error
+		want  string
+	}{
+		{"pick", []string{"/a"}, nil, "pick"},
+		{"empty pick", []string{""}, nil, ""},
+		{"cancel", nil, zenity.ErrCanceled, ""},
+		{"dialog failed", nil, errors.New("no display"), "fallback"},
+	} {
+		got := ""
+		nativeResult(c.paths, c.err, func([]string) { got = "pick" }, func() { got = "fallback" })
+		if got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
 }
